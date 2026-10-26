@@ -17,6 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Lazy so the file is read only after older copies have quit and saved theirs.
     private lazy var history = History.shared
     private var lastHeartKey: String?
+    private var updatingStatusItem = false
+    private var statusItemUpdatedAt = Date.distantPast
+    private var statusItemAppearance: NSAppearance.Name?
     private var dueRecordedFor: Date?
     private var appliedSettings = Settings.signature
     private var smartPauseReason: SmartPauseReason?
@@ -77,13 +80,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let button = statusItem.button {
             progressBorder = ProgressBorder(button: button)
             // Redraw the moment the menu bar switches between light and dark, not at the next tick.
-            var lastAppearance = button.effectiveAppearance.name
+            // Drawing resolves colors under the button's appearance, which flips effectiveAppearance
+            // between the menu bar's vibrant name and the app's own and fires this observer again, so
+            // changes made by our own drawing are ignored or the item would redraw in an endless loop.
             appearanceObservation = button.observe(\.effectiveAppearance) { [weak self] button, _ in
-                // Resolving colors under the button's appearance also fires this; act only on a real change.
-                guard button.effectiveAppearance.name != lastAppearance else { return }
-                lastAppearance = button.effectiveAppearance.name
+                guard let self, !self.updatingStatusItem,
+                      Date().timeIntervalSince(self.statusItemUpdatedAt) > 0.5,
+                      button.effectiveAppearance.name != self.statusItemAppearance
+                else { return }
                 DispatchQueue.main.async {
-                    guard let self, let snapshot = self.lastSnapshot else { return }
+                    guard let snapshot = self.lastSnapshot else { return }
                     self.updateStatusItem(snapshot)
                 }
             }
@@ -375,6 +381,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusItem(_ snapshot: ActivityTracker.Snapshot) {
         guard let button = statusItem.button else { return }
+        updatingStatusItem = true
+        defer {
+            updatingStatusItem = false
+            statusItemUpdatedAt = Date()
+            statusItemAppearance = button.effectiveAppearance.name
+        }
         let counterStyle = Settings.counterStyle
         let time = TimeFormat.counter(snapshot.currentSeconds, showUnit: counterStyle == .numberWithUnit)
 
