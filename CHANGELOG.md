@@ -3,6 +3,14 @@
 Release notes are taken from this file by the Release workflow: the section whose heading
 matches the tag becomes the GitHub release body.
 
+## 0.23.1
+
+### Fixed
+- High CPU, up to a whole core. Redrawing the menu bar item changed the button's appearance, which
+  triggered the light/dark observer, which redrew the item again, about 50 times a second. Changes
+  caused by the app's own drawing are now ignored; a real switch between light and dark still
+  redraws at once.
+
 ## 0.23.0
 
 ### Added
