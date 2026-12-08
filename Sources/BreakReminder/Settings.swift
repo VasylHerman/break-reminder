@@ -48,6 +48,9 @@ enum Settings {
         static let autoSteppedDown = "autoSteppedDown"
         static let steppedDownCardDay = "steppedDownCardDay"
         static let loginItemOffered = "loginItemOffered"
+        static let walkingPadEnabled = "walkingPadEnabled"
+        static let walkingPadID = "walkingPadID"
+        static let walkingPadName = "walkingPadName"
     }
 
     static let defaultReminderTitle = "Time for a break"
@@ -98,6 +101,7 @@ enum Settings {
             Key.autoInstallUpdates: true,
             Key.firmnessMode: FirmnessMode.automatic.rawValue,
             Key.autoFirmness: Firmness.normal.rawValue,
+            Key.walkingPadEnabled: false,
         ])
     }
 
@@ -113,7 +117,7 @@ enum Settings {
                     Key.smartPauseScreenShare, Key.smartPauseFullscreen, Key.smartPauseGrace,
                     Key.checkForUpdates, Key.autoInstallUpdates, Key.lastUpdateCheck, Key.latestKnownVersion,
                     Key.firmnessMode, Key.autoFirmness, Key.autoFirmnessDay, Key.autoSteppedDown,
-                    Key.steppedDownCardDay] {
+                    Key.steppedDownCardDay, Key.walkingPadEnabled, Key.walkingPadID, Key.walkingPadName] {
             defaults.removeObject(forKey: key)
         }
     }
@@ -192,6 +196,24 @@ enum Settings {
         set { defaults.set(newValue, forKey: Key.smartPauseFullscreen) }
     }
     /// Minutes to wait after a Smart Pause ends before an overdue reminder fires.
+    /// Off by default: turning it on is what triggers the Bluetooth permission prompt.
+    static var walkingPadEnabled: Bool {
+        get { defaults.bool(forKey: Key.walkingPadEnabled) }
+        set { defaults.set(newValue, forKey: Key.walkingPadEnabled) }
+    }
+    /// CoreBluetooth identifier of the chosen pad, nil until one is picked.
+    static var walkingPadID: String? {
+        get { defaults.string(forKey: Key.walkingPadID).flatMap { $0.isEmpty ? nil : $0 } }
+        set {
+            if let newValue { defaults.set(newValue, forKey: Key.walkingPadID) }
+            else { defaults.removeObject(forKey: Key.walkingPadID) }
+        }
+    }
+    static var walkingPadName: String {
+        get { defaults.string(forKey: Key.walkingPadName) ?? "" }
+        set { defaults.set(newValue, forKey: Key.walkingPadName) }
+    }
+
     static var smartPauseGraceMinutes: Int {
         get { max(0, defaults.integer(forKey: Key.smartPauseGrace)) }
         set { defaults.set(newValue, forKey: Key.smartPauseGrace) }
