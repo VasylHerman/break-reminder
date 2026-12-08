@@ -1,0 +1,38 @@
+---
+title: Break Reminder
+description: A tiny macOS menu bar app that counts how long you have worked and reminds you to take a break.
+template: splash
+hero:
+  tagline: A heart in your menu bar that tracks how long you have worked, and nudges you to take a break with one concrete thing to do.
+  actions:
+    - text: Install
+      link: install/
+      icon: right-arrow
+    - text: View on GitHub
+      link: https://github.com/VasylHerman/break-reminder
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, Code } from '@astrojs/starlight/components';
+
+<Code code="brew install vasylherman/tap/break-reminder" lang="sh" />
+
+<CardGrid>
+  <Card title="Measures real work" icon="seti:clock">
+    Work time comes from system-wide idle time. A rest starts after 5 minutes without input.
+    No Accessibility or Input Monitoring permission, and never individual keystrokes.
+  </Card>
+  <Card title="One thing to do" icon="heart">
+    Each reminder is a single activity, like "Drink some water" or "Look out the window", with a
+    one-line reason why it helps.
+  </Card>
+  <Card title="Stays out of the way" icon="pause">
+    Smart Pause holds reminders during calls, screen sharing and fullscreen apps, then delivers
+    the break when the call ends.
+  </Card>
+  <Card title="Walking pad aware" icon="rocket">
+    Connects to a Bluetooth walking pad: walking earns a longer work limit, is counted in your
+    stats, and the belt starts from a global hotkey.
+  </Card>
+</CardGrid>

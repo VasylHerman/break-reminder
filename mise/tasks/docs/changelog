@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Render CHANGELOG.md as a docs page"
+set -euo pipefail
+out=docs/src/content/docs/changelog.md
+{
+    printf -- '---\ntitle: Changelog\ndescription: What changed in each Break Reminder release.\n---\n\n'
+    # Drop the file title and the note about the release workflow.
+    awk '/^## /{p=1} p' CHANGELOG.md | sed 's/^## /## v/; s/^### /#### /'
+} > "$out"
