@@ -61,11 +61,18 @@ final class History {
         var end: Date
     }
 
+    /// One walking session on the pad, kept for two days for the day timeline only.
+    struct Walk: Codable, Equatable {
+        var start: Date
+        var end: Date
+    }
+
     private struct Store: Codable {
         var version = 1
         var days: [String: Day] = [:]
         var events: [Event] = []
         var blocks: [Block] = []
+        var walks: [Walk] = []
 
         init() {}
 
@@ -76,6 +83,7 @@ final class History {
             days = try c.decodeIfPresent([String: Day].self, forKey: .days) ?? [:]
             events = try c.decodeIfPresent([Event].self, forKey: .events) ?? []
             blocks = try c.decodeIfPresent([Block].self, forKey: .blocks) ?? []
+            walks = try c.decodeIfPresent([Walk].self, forKey: .walks) ?? []
         }
     }
 
@@ -154,6 +162,7 @@ final class History {
             day.walkMeters += meters * seconds / length
             setDay(day, for: date)
         }
+        store.walks.append(Walk(start: start, end: end))
     }
 
     /// For events without a block start: two dues closer than this are the same block seen twice (a
@@ -298,6 +307,11 @@ final class History {
         store.blocks.filter { $0.end > interval.start && $0.start < interval.end }
     }
 
+    /// Walking sessions overlapping a date interval, oldest first.
+    func walks(in interval: DateInterval) -> [Walk] {
+        store.walks.filter { $0.end > interval.start && $0.start < interval.end }
+    }
+
     /// Consecutive days ending today or yesterday with adherence of 75% or better and at least one counted break.
     func streak(asOf now: Date = Date()) -> Int {
         let calendar = Calendar.current
@@ -344,6 +358,7 @@ final class History {
     private func prune(now: Date = Date()) {
         store.events.removeAll { now.timeIntervalSince($0.dueAt) > Self.eventRetention }
         store.blocks.removeAll { now.timeIntervalSince($0.end) > Self.blockRetention }
+        store.walks.removeAll { now.timeIntervalSince($0.end) > Self.blockRetention }
         let cutoff = dayKey.string(from: now.addingTimeInterval(-Self.dayRetention))
         store.days = store.days.filter { $0.key >= cutoff }
     }
