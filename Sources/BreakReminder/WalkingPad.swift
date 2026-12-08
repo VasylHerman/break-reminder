@@ -309,6 +309,9 @@ final class WalkingPadMonitor: NSObject, ObservableObject {
 
     // MARK: Control
 
+    /// A reminder can offer to start the belt only when the pad is here and takes commands.
+    var canSuggestWalk: Bool { status == .connected && canControl && activity != .walking }
+
     /// Runs a hotkey action. Every outcome is shown on screen, since a key press has no other feedback.
     func perform(_ action: PadAction) {
         guard status == .connected, canControl else {

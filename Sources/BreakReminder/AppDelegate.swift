@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Feedback.blockStartProvider = { [weak self] in self?.tracker.currentBlockStart }
         notifier.onPauseToday = { [weak self] in self?.pauseUntilTomorrow() }
         notifier.onOpenSettings = { [weak self] in self?.openSettings() }
+        notifier.onStartWalking = { WalkingPadMonitor.shared.perform(.toggle) }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.menu = buildMenu()
@@ -112,7 +113,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .removeDuplicates()
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.tick() }
+            .sink { [weak self] activity in
+                if activity == .walking { self?.beltStarted() }
+                self?.tick()
+            }
 
         // .common mode keeps the title updating while the menu is open.
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in self?.tick() }
@@ -264,7 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tracker.lastReminder = now
         // The break is due now: follow-up is judged from this reminder, not from the limit under the pause.
         history.redue(blockStart: tracker.currentBlockStart, at: now)
-        notifier.sendBreakReminder(minutes: Int(snapshot.currentSeconds / 60), afterPause: held.reason)
+        notifier.sendBreakReminder(minutes: Int(snapshot.currentSeconds / 60), afterPause: held.reason, walkOffer: WalkingPadMonitor.shared.canSuggestWalk)
         return true
     }
 
@@ -288,7 +292,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         tracker.lastReminder = now
 
-        notifier.sendBreakReminder(minutes: Int(snapshot.currentSeconds / 60), repeated: repeated)
+        notifier.sendBreakReminder(minutes: Int(snapshot.currentSeconds / 60), repeated: repeated, walkOffer: WalkingPadMonitor.shared.canSuggestWalk)
+    }
+
+    /// Starting the belt answers an open reminder: clear it and count the break as followed.
+    private func beltStarted() {
+        notifier.dismissReminders()
+        history.restStarted(at: Date())
     }
 
     /// UserDefaults also changes on every tracker persist, so only react when a setting really changed.
