@@ -98,6 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         notifier.requestAuthorization()
+        WalkingPadMonitor.shared.onSession = { [weak self] session in
+            self?.history.recordWalk(start: session.start, end: session.end, meters: session.meters)
+        }
         WalkingPadMonitor.shared.start()
         tick()
         // The icon follows the belt at once, not at the next poll. Published values arrive before the
@@ -166,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let last = lastTickAt, now.timeIntervalSince(last) > Self.pollInterval * 3 { wasUnwinding = false }
         lastTickAt = now
         tracker.walkingWeight = Settings.walkingWeight
+        WalkingPadMonitor.shared.expireSession(now: now)
         let snapshot = tracker.tick(now: now, walking: WalkingPadMonitor.shared.activity == .walking)
         lastSnapshot = snapshot
         updateSmartPause(now: now)
@@ -680,6 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        WalkingPadMonitor.shared.flushSession()
         history.save()
     }
 
