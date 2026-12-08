@@ -52,6 +52,9 @@ enum Settings {
         static let walkingPadID = "walkingPadID"
         static let walkingPadName = "walkingPadName"
         static let walkingLimitFactor = "walkingLimitFactor"
+        static let walkingPadShortcuts = "walkingPadShortcuts"
+        static let walkingPadMaxSpeed = "walkingPadMaxSpeed"
+        static let walkingPadSpeedStep = "walkingPadSpeedStep"
     }
 
     static let defaultReminderTitle = "Time for a break"
@@ -104,6 +107,8 @@ enum Settings {
             Key.autoFirmness: Firmness.normal.rawValue,
             Key.walkingPadEnabled: false,
             Key.walkingLimitFactor: 2.0,
+            Key.walkingPadMaxSpeed: 6.0,
+            Key.walkingPadSpeedStep: 0.5,
         ])
     }
 
@@ -119,7 +124,8 @@ enum Settings {
                     Key.smartPauseScreenShare, Key.smartPauseFullscreen, Key.smartPauseGrace,
                     Key.checkForUpdates, Key.autoInstallUpdates, Key.lastUpdateCheck, Key.latestKnownVersion,
                     Key.firmnessMode, Key.autoFirmness, Key.autoFirmnessDay, Key.autoSteppedDown,
-                    Key.steppedDownCardDay, Key.walkingPadEnabled, Key.walkingPadID, Key.walkingPadName, Key.walkingLimitFactor] {
+                    Key.steppedDownCardDay, Key.walkingPadEnabled, Key.walkingPadID, Key.walkingPadName, Key.walkingLimitFactor,
+                    Key.walkingPadShortcuts, Key.walkingPadMaxSpeed, Key.walkingPadSpeedStep] {
             defaults.removeObject(forKey: key)
         }
     }
@@ -216,6 +222,17 @@ enum Settings {
         set { defaults.set(newValue, forKey: Key.walkingPadName) }
     }
 
+    /// The fastest speed the hotkeys will set, in km/h. The pad's own limit still applies.
+    static var walkingPadMaxSpeed: Double {
+        get { min(max(1, defaults.double(forKey: Key.walkingPadMaxSpeed)), 8) }
+        set { defaults.set(newValue, forKey: Key.walkingPadMaxSpeed) }
+    }
+    /// How much faster or slower one key press makes the belt, in km/h.
+    static var walkingPadSpeedStep: Double {
+        get { min(max(0.1, defaults.double(forKey: Key.walkingPadSpeedStep)), 2) }
+        set { defaults.set(newValue, forKey: Key.walkingPadSpeedStep) }
+    }
+
     /// How many times longer the work limit is while walking on the pad: 1 counts walking as normal work.
     static var walkingLimitFactor: Double {
         get { min(max(1, defaults.double(forKey: Key.walkingLimitFactor)), 4) }
@@ -223,10 +240,10 @@ enum Settings {
     }
     /// Share of work time that counts while walking. 1 unless a pad is switched on.
     static var walkingWeight: Double { walkingPadEnabled ? 1 / walkingLimitFactor : 1 }
-    /// "2x" or "1.5x" for the tooltip and the settings.
-    static var walkingLimitFactorLabel: String {
-        let f = walkingLimitFactor
-        return f == f.rounded() ? "\(Int(f))×" : String(format: "%.1f×", f)
+    /// "2×" or "1.5×" for the tooltip and the settings.
+    static var walkingLimitFactorLabel: String { walkingFactorText(walkingLimitFactor) }
+    static func walkingFactorText(_ f: Double) -> String {
+        f == f.rounded() ? "\(Int(f))×" : String(format: "%.1f×", f)
     }
 
     static var smartPauseGraceMinutes: Int {

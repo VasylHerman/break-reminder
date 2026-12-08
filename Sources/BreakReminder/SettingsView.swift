@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import Carbon.HIToolbox
 import SwiftUI
 
 /// Panes of the Settings window. Values are bound straight to UserDefaults through @AppStorage,
@@ -462,13 +463,63 @@ private struct TriggerRow: View {
     }
 }
 
+/// Reports the natural height of a view, so a pane can size itself to its content.
+private struct ContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private extension View {
+    /// The pane takes the height of its content, up to what fits on the screen, and scrolls beyond that.
+    /// The other panes are short enough to turn scrolling off; this one grows with the shortcuts section.
+    func scrollsWhenTall() -> some View { modifier(ScrollsWhenTall()) }
+}
+
+private struct ScrollsWhenTall: ViewModifier {
+    @State private var contentHeight: CGFloat = 0
+
+    /// The window adds a title bar and the tab toolbar to the pane, and the menu bar and Dock take room too.
+    private var maxHeight: CGFloat {
+        (NSScreen.main?.visibleFrame.height ?? 800) - 260
+    }
+
+    func body(content: Content) -> some View {
+        ScrollView {
+            content
+                .background(GeometryReader { Color.clear.preference(key: ContentHeightKey.self, value: $0.size.height) })
+        }
+        .onPreferenceChange(ContentHeightKey.self) { contentHeight = $0 }
+        .frame(height: min(max(contentHeight, 120), maxHeight))
+    }
+}
+
 struct WalkingPadSettingsView: View {
     @AppStorage(Settings.Key.walkingPadEnabled) private var enabled = false
     @AppStorage(Settings.Key.walkingPadID) private var padID = ""
     @AppStorage(Settings.Key.walkingPadName) private var padName = ""
     @AppStorage(Settings.Key.walkingLimitFactor) private var limitFactor = 2.0
     @AppStorage(Settings.Key.workLimit) private var workLimit = 25
+    @AppStorage(Settings.Key.walkingPadSpeedStep) private var speedStep = 0.5
+    @AppStorage(Settings.Key.walkingPadMaxSpeed) private var maxSpeed = 6.0
     @ObservedObject private var pad = WalkingPadMonitor.shared
+
+    /// "Walking · 1.0 km/h · 83 m · 4:58": the live readings on one line.
+    private var statusLine: String {
+        var parts = [pad.statusText]
+        if pad.status == .connected, let reading = pad.reading {
+            if reading.isWalking { parts.append(String(format: "%.1f km/h", reading.speedKmh)) }
+            if let meters = reading.distanceMeters {
+                parts.append(meters >= 1000 ? String(format: "%.2f km", Double(meters) / 1000) : "\(meters) m")
+            }
+            if let seconds = reading.elapsedSeconds { parts.append(String(format: "%d:%02d", seconds / 60, seconds % 60)) }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func limitLabel(_ factor: Double) -> String {
+        let minutes = Int((Double(workLimit) * factor).rounded())
+        return factor <= 1 ? "Same as sitting" : "\(Settings.walkingFactorText(factor)) longer · \(minutes) min"
+    }
 
     var body: some View {
         Form {
@@ -476,8 +527,8 @@ struct WalkingPadSettingsView: View {
                 Toggle(isOn: $enabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Walking pad").font(.headline)
-                        Text("Connect to a walking pad or treadmill over Bluetooth to see when the belt is moving. "
-                             + "Works with pads that support the standard Bluetooth fitness machine service.")
+                        Text("Follow the belt over Bluetooth. A pad allows one connection, so its phone app "
+                             + "cannot connect while this is on.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -485,22 +536,23 @@ struct WalkingPadSettingsView: View {
                 .toggleStyle(.switch)
             }
             if enabled {
-                Section("Status") {
+                Section {
                     HStack {
-                        Text(pad.statusText)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(padID.isEmpty ? "No pad chosen" : (padName.isEmpty ? "Walking pad" : padName))
+                                .font(.body.weight(.medium))
+                            Text(statusLine)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                         Spacer()
                         if pad.status == .connected {
                             Image(systemName: "circle.fill").font(.caption2).foregroundStyle(.green)
                         }
-                    }
-                    if let reading = pad.reading, pad.status == .connected {
-                        LabeledContent("Speed", value: String(format: "%.1f km/h", reading.speedKmh))
-                        if let meters = reading.distanceMeters {
-                            LabeledContent("Distance", value: meters >= 1000
-                                ? String(format: "%.2f km", Double(meters) / 1000) : "\(meters) m")
-                        }
-                        if let seconds = reading.elapsedSeconds {
-                            LabeledContent("Time on the belt", value: String(format: "%d:%02d", seconds / 60, seconds % 60))
+                        if !padID.isEmpty {
+                            Button("Change pad") { pad.forget() }
+                                .help("Forget this pad and pick another from the list")
                         }
                     }
                     if pad.status == .unauthorized {
@@ -510,51 +562,125 @@ struct WalkingPadSettingsView: View {
                             }
                         }
                     }
-                }
-                Section("While walking") {
-                    Picker("Work limit", selection: $limitFactor) {
-                        Text("Same as sitting").tag(1.0)
-                        Text("1.5× longer").tag(1.5)
-                        Text("2× longer").tag(2.0)
-                        Text("3× longer").tag(3.0)
-                        Text("4× longer").tag(4.0)
-                    }
-                    Text(limitFactor <= 1
-                         ? "Walking counts as normal work."
-                         : "With a \(workLimit) minute limit, you can work \(Int((Double(workLimit) * limitFactor).rounded())) "
-                           + "minutes while walking. Walking time counts at \(Int((100 / limitFactor).rounded()))% in the counter "
-                           + "and the arc, so a mix of sitting and walking adds up. Sitting counts in full.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Section(padID.isEmpty ? "Pads nearby" : "Your pad") {
-                    if !padID.isEmpty {
-                        LabeledContent(padName.isEmpty ? "Walking pad" : padName) {
-                            Button("Forget") { pad.forget() }
-                        }
-                    } else if pad.nearby.isEmpty {
-                        Text("Turn the pad on and wake it. Nothing found yet.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(pad.nearby) { found in
-                            LabeledContent(found.name) {
-                                Button("Use this pad") { pad.select(found) }
+                    if padID.isEmpty {
+                        if pad.nearby.isEmpty {
+                            Text("Turn the pad on and wake it. Nothing found yet.").foregroundStyle(.secondary)
+                        } else {
+                            ForEach(pad.nearby) { found in
+                                LabeledContent(found.name) {
+                                    Button("Use this pad") { pad.select(found) }
+                                }
                             }
                         }
                     }
                 }
                 Section {
-                    Text("A pad accepts one Bluetooth connection at a time. While Break Reminder is connected, "
-                         + "the pad's own phone app cannot connect, and the other way round. "
-                         + "Turn this off to use the phone app.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Picker("Work limit while walking", selection: $limitFactor) {
+                        ForEach([1.0, 1.5, 2.0, 3.0, 4.0], id: \.self) { Text(limitLabel($0)).tag($0) }
+                    }
+                    .help("Walking time counts at 1/factor in the counter and the arc. Sitting counts in full.")
+                }
+                Section {
+                    ForEach(PadAction.allCases) { ShortcutRow(action: $0) }
+                    LabeledContent("Speed keys") {
+                        HStack(spacing: 8) {
+                            Picker("Step", selection: $speedStep) {
+                                Text("±0.1 km/h").tag(0.1)
+                                Text("±0.5 km/h").tag(0.5)
+                                Text("±1 km/h").tag(1.0)
+                            }
+                            Picker("Top speed", selection: $maxSpeed) {
+                                ForEach([3.0, 4.0, 5.0, 6.0, 7.0, 8.0], id: \.self) { Text("max \(Int($0)) km/h").tag($0) }
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                    if pad.status == .connected, !pad.canControl {
+                        Text("This pad does not accept commands, so the shortcuts cannot control it.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                } header: {
+                    HStack {
+                        Text("Shortcuts")
+                        Spacer()
+                        Button("Restore Defaults") { Settings.resetShortcuts() }
+                            .controlSize(.small)
+                    }
                 }
             }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
+        .scrollsWhenTall()
+    }
+}
+
+/// One shortcut: shows the keys and records new ones. While recording, the app's own hotkeys are paused so
+/// they do not swallow the keys being pressed.
+private struct ShortcutRow: View {
+    let action: PadAction
+    // Only here to redraw when the stored shortcuts change.
+    @AppStorage(Settings.Key.walkingPadShortcuts) private var stored = Data()
+    @ObservedObject private var hotKeys = WalkingPadHotKeys.shared
+    @State private var recording = false
+    @State private var monitor: Any?
+    @State private var message: String?
+
+    var body: some View {
+        let shortcut = Settings.shortcut(for: action)
+        LabeledContent(action.title) {
+            VStack(alignment: .trailing, spacing: 2) {
+                Button(recording ? "Press keys…" : (shortcut?.display ?? "None")) {
+                    recording ? stop() : start()
+                }
+                .monospacedDigit()
+                .foregroundStyle(recording ? Color.accentColor : Color.primary)
+                if let message {
+                    Text(message).font(.caption2).foregroundStyle(.orange)
+                } else if hotKeys.conflicts.contains(action) {
+                    Text("Another app uses these keys").font(.caption2).foregroundStyle(.orange)
+                }
+            }
+        }
+        .onDisappear { if recording { stop() } }
+    }
+
+    private func start() {
+        recording = true
+        message = nil
+        WalkingPadHotKeys.shared.suspend(true)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let noModifiers = event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+            if Int(event.keyCode) == kVK_Escape { stop(); return nil }
+            if noModifiers, [kVK_Delete, kVK_ForwardDelete].contains(Int(event.keyCode)) {
+                Settings.setShortcut(nil, for: action)
+                stop()
+                return nil
+            }
+            guard let new = Shortcut.from(event: event) else {
+                message = "Include ⌃, ⌥ or ⌘"
+                NSSound.beep()
+                return nil
+            }
+            if let clash = PadAction.allCases.first(where: { $0 != action && Settings.shortcut(for: $0) == new }) {
+                message = "Already used for \"\(clash.title)\""
+                NSSound.beep()
+                return nil
+            }
+            Settings.setShortcut(new, for: action)
+            stop()
+            return nil
+        }
+    }
+
+    private func stop() {
+        recording = false
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        WalkingPadHotKeys.shared.suspend(false)
     }
 }
 
