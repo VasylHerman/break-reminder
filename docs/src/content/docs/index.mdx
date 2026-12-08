@@ -1,11 +1,12 @@
 ---
 title: Break Reminder
-description: A tiny macOS menu bar app that counts how long you have worked and reminds you to take a break.
+description: Take the breaks you keep skipping. A macOS menu bar heart that measures real work and suggests one thing to do.
 template: splash
 hero:
-  tagline: A heart in your menu bar that tracks how long you have worked, and nudges you to take a break with one concrete thing to do.
+  title: Take the breaks you keep skipping
+  tagline: A heart in your menu bar measures how long you have really worked and, when it is time, suggests one small thing to do. Free, open source, nothing leaves your Mac.
   actions:
-    - text: Install
+    - text: Install in 30 seconds
       link: install/
       icon: right-arrow
     - text: View on GitHub
@@ -14,25 +15,43 @@ hero:
       variant: minimal
 ---
 
-import { Card, CardGrid, Code } from '@astrojs/starlight/components';
+import { Card, CardGrid, LinkCard, Code } from '@astrojs/starlight/components';
 
 <Code code="brew install vasylherman/tap/break-reminder" lang="sh" />
 
+{/* TODO: add a looping GIF of the heart filling and a reminder appearing, plus light and dark screenshots. */}
+
+## Why it is different from a timer
+
 <CardGrid>
-  <Card title="Measures real work" icon="seti:clock">
-    Work time comes from system-wide idle time. A rest starts after 5 minutes without input.
-    No Accessibility or Input Monitoring permission, and never individual keystrokes.
+  <Card title="It measures real work" icon="seti:clock">
+    Work time comes from system idle time, not a timer you start. Stand up and the counter rests;
+    come back before the rest is long enough and the block continues.
   </Card>
   <Card title="One thing to do" icon="heart">
     Each reminder is a single activity, like "Drink some water" or "Look out the window", with a
-    one-line reason why it helps.
+    one-line reason why it helps. Never the same one twice in a row.
   </Card>
-  <Card title="Stays out of the way" icon="pause">
-    Smart Pause holds reminders during calls, screen sharing and fullscreen apps, then delivers
-    the break when the call ends.
+  <Card title="It stays out of your calls" icon="pause">
+    Smart Pause holds reminders while the camera or microphone is in use, or the screen is shared,
+    and delivers the break the moment the call ends.
   </Card>
-  <Card title="Walking pad aware" icon="rocket">
-    Connects to a Bluetooth walking pad: walking earns a longer work limit, is counted in your
-    stats, and the belt starts from a global hotkey.
+  <Card title="It gets quieter if you ignore it" icon="rocket">
+    Firmness adapts to how often you take breaks. If most are skipped, it steps down and asks once
+    instead of nagging.
+  </Card>
+  <Card title="Works with a walking pad" icon="star">
+    Connect a Bluetooth walking pad: walking stretches your work limit, shows up in your stats and
+    on the day timeline, and the belt starts from a hotkey or a button in the reminder.
+  </Card>
+  <Card title="Private by design" icon="approve-check">
+    No Accessibility or Input Monitoring permission, never individual keystrokes, no analytics.
+    The only network call is a daily release check.
   </Card>
 </CardGrid>
+
+## Learn more
+
+<LinkCard title="Why breaks work" description="The research behind the suggestions." href="why-breaks-work/" />
+<LinkCard title="Break reminders for a walking pad" description="Connect a pad and count walking as work you can sustain." href="walking-pad/" />
+<LinkCard title="Break Reminder vs timer apps" description="What changes when the app measures work instead of counting down." href="compare/" />
