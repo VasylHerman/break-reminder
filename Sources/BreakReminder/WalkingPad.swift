@@ -59,6 +59,84 @@ enum FTMS {
     }
 }
 
+/// One stretch of walking on the pad, from the first moving reading to the last.
+struct WalkingSession: Equatable {
+    var start: Date
+    var end: Date
+    var meters: Double
+    /// Time the belt was moving; shorter than `end - start` when the belt paused inside the session.
+    var seconds: TimeInterval
+}
+
+/// Turns the pad's once-a-second readings into walking sessions.
+///
+/// A session starts with the first moving reading and ends once the belt has been still, or the pad gone,
+/// for longer than `gap`, so a short pause to answer a message stays in one session. Distance is the sum of
+/// the growth of the pad's own counter, which survives the pad resetting it between workouts; a pad without
+/// a distance counter is integrated from speed instead.
+struct WalkingSessionRecorder {
+    /// A pause shorter than this stays inside the session.
+    static let gap: TimeInterval = 60
+    /// Sessions shorter than this are belt tests, not walks.
+    static let minimumSeconds: TimeInterval = 30
+    /// Longest step credited between two readings, so a stalled app does not invent time.
+    static let maxStep: TimeInterval = 5
+
+    private(set) var current: WalkingSession?
+    private var lastDistance: Int?
+    private var lastWalkingAt: Date?
+
+    /// Feeds one reading (nil: no data). Returns a session that this reading finished, if any.
+    mutating func add(_ reading: TreadmillReading?, at now: Date) -> WalkingSession? {
+        guard let reading else { return expire(now: now) }
+        guard reading.isWalking else {
+            lastDistance = reading.distanceMeters      // a new baseline for when the belt starts again
+            return expire(now: now)
+        }
+        var finished: WalkingSession?
+        if let current, now.timeIntervalSince(current.end) > Self.gap {
+            finished = close(current)
+            self.current = nil
+        }
+        if current == nil {
+            // The first reading is the baseline: what the pad counted before it is not ours.
+            current = WalkingSession(start: now, end: now, meters: 0, seconds: 0)
+            lastDistance = reading.distanceMeters
+            lastWalkingAt = now
+            return finished
+        }
+        let step = min(max(0, now.timeIntervalSince(lastWalkingAt ?? now)), Self.maxStep)
+        if let distance = reading.distanceMeters, let last = lastDistance {
+            current?.meters += Double(distance >= last ? distance - last : distance)   // below: the pad reset
+        } else {
+            current?.meters += reading.speedKmh / 3.6 * step
+        }
+        lastDistance = reading.distanceMeters
+        current?.seconds += step
+        current?.end = now
+        lastWalkingAt = now
+        return finished
+    }
+
+    /// Closes the session if nothing has moved for longer than the gap.
+    mutating func expire(now: Date) -> WalkingSession? {
+        guard let current, now.timeIntervalSince(current.end) > Self.gap else { return nil }
+        self.current = nil
+        return close(current)
+    }
+
+    /// Closes the session now, for quitting the app or switching the pad off.
+    mutating func flush() -> WalkingSession? {
+        guard let current else { return nil }
+        self.current = nil
+        return close(current)
+    }
+
+    private func close(_ session: WalkingSession) -> WalkingSession? {
+        session.seconds >= Self.minimumSeconds ? session : nil
+    }
+}
+
 /// What the pad says about the user right now.
 enum PadActivity: Equatable {
     /// Not connected: off, out of range, in standby, or the feature is disabled.
@@ -107,6 +185,9 @@ final class WalkingPadMonitor: NSObject, ObservableObject {
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var discovered: [UUID: CBPeripheral] = [:]
+    private var recorder = WalkingSessionRecorder()
+    /// Called with each finished walking session, for the history.
+    var onSession: ((WalkingSession) -> Void)?
     private var appliedEnabled = false
     private var appliedID: String?
     private var started = false
@@ -145,7 +226,21 @@ final class WalkingPadMonitor: NSObject, ObservableObject {
         }
     }
 
+    /// The session in progress, for the Stats pane. Not in the history until it ends.
+    var liveSession: WalkingSession? { recorder.current }
+
+    /// Closes a session whose belt has been still for a while. Called from the app's poll.
+    func expireSession(now: Date = Date()) {
+        if let session = recorder.expire(now: now) { onSession?(session) }
+    }
+
+    /// Closes the session in progress, on quit.
+    func flushSession() {
+        if let session = recorder.flush() { onSession?(session) }
+    }
+
     private func shutDown() {
+        flushSession()
         central?.stopScan()
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         peripheral = nil
@@ -287,6 +382,7 @@ extension WalkingPadMonitor: CBPeripheralDelegate {
         guard characteristic.uuid == FTMS.treadmillData, let data = characteristic.value,
               let parsed = FTMS.parseTreadmillData(data) else { return }
         reading = parsed
+        if let session = recorder.add(parsed, at: Date()) { onSession?(session) }
     }
 }
 

@@ -42,6 +42,8 @@ struct StatsView: View {
 
             figures
 
+            if summary.walkSeconds > 0 { walkingFigures }
+
             // Hover readout at the bottom: block details, day details, or a figure's rule.
             Text(hoverText ?? " ")
                 .font(.caption)
@@ -139,6 +141,27 @@ struct StatsView: View {
         }
     }
 
+    /// Only once the pad has been used in the period, so people without one never see it.
+    private var walkingFigures: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Walking", systemImage: "figure.walk")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                GridRow {
+                    figure("Walked", Stats.distance(summary.walkMeters), delta: nil)
+                    figure("Time on the belt", TimeFormat.minutes(summary.walkSeconds), delta: nil)
+                }
+                GridRow {
+                    figure("Steps", "~" + Stats.steps(summary.walkMeters), delta: nil,
+                           help: "Estimated from the distance at a 0.75 m stride. The pad reports distance, not steps.")
+                    figure("Walking streak", summary.walkStreak == 1 ? "1 day" : "\(summary.walkStreak) days", delta: nil,
+                           help: "Days in a row with at least 10 minutes on the belt.")
+                }
+            }
+        }
+    }
+
     private func figure(_ label: String, _ value: String, delta: String?, help: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
@@ -187,7 +210,8 @@ struct StatsView: View {
 
     private func reload() {
         live = liveProvider()
-        summary = Stats.summary(period: period, history: history, live: live.0, blockStart: live.1)
+        summary = Stats.summary(period: period, history: history, live: live.0, blockStart: live.1,
+                                walking: WalkingPadMonitor.shared.liveSession)
         previous = Stats.previousSummary(period: period, history: history)
         rows = Stats.dayRows(period: period, history: history, live: live.0, blockStart: live.1)
         let today = Stats.interval(for: .day)

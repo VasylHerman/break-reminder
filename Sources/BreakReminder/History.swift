@@ -27,6 +27,25 @@ final class History {
         var late = 0
         var skipped = 0
         var heldSkipped = 0         // skipped while Smart Pause was holding; not counted against the user
+        var walkSeconds: TimeInterval = 0   // time the walking pad belt was moving
+        var walkMeters: Double = 0          // distance walked on the pad
+
+        init() {}
+
+        // Rows written before a field existed lack its key; decode what is there so no history is lost.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            work = try c.decodeIfPresent(TimeInterval.self, forKey: .work) ?? 0
+            rest = try c.decodeIfPresent(TimeInterval.self, forKey: .rest) ?? 0
+            longestWork = try c.decodeIfPresent(TimeInterval.self, forKey: .longestWork) ?? 0
+            due = try c.decodeIfPresent(Int.self, forKey: .due) ?? 0
+            followed = try c.decodeIfPresent(Int.self, forKey: .followed) ?? 0
+            late = try c.decodeIfPresent(Int.self, forKey: .late) ?? 0
+            skipped = try c.decodeIfPresent(Int.self, forKey: .skipped) ?? 0
+            heldSkipped = try c.decodeIfPresent(Int.self, forKey: .heldSkipped) ?? 0
+            walkSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .walkSeconds) ?? 0
+            walkMeters = try c.decodeIfPresent(Double.self, forKey: .walkMeters) ?? 0
+        }
 
         var taken: Int { followed + late }
         var counted: Int { due - heldSkipped }
@@ -122,6 +141,19 @@ final class History {
             setDay(day, for: date)
         }
         store.blocks.append(Block(kind: .resting, start: start, end: end))
+    }
+
+    /// A walking session on the pad. Split across midnight like work blocks; the distance is shared
+    /// between the days in proportion to the time spent on each.
+    func recordWalk(start: Date, end: Date, meters: Double) {
+        let length = end.timeIntervalSince(start)
+        guard length > 0 else { return }
+        for (date, seconds) in daySegments(start: start, end: end) {
+            var day = self.day(for: date)
+            day.walkSeconds += seconds
+            day.walkMeters += meters * seconds / length
+            setDay(day, for: date)
+        }
     }
 
     /// For events without a block start: two dues closer than this are the same block seen twice (a
@@ -276,6 +308,26 @@ final class History {
             cursor = calendar.date(byAdding: .day, value: -1, to: cursor)!
         }
         while let adherence = day(for: cursor).adherence, adherence >= 0.75 {
+            count += 1
+            cursor = calendar.date(byAdding: .day, value: -1, to: cursor)!
+        }
+        return count
+    }
+
+    /// A day counts toward the walking streak with at least this much time on the belt.
+    static let walkStreakMinimum: TimeInterval = 10 * 60
+
+    /// Consecutive days ending today or yesterday with enough time on the belt. `todayExtra` is the walking
+    /// session still in progress, which is not in the history yet.
+    func walkStreak(asOf now: Date = Date(), todayExtra: TimeInterval = 0) -> Int {
+        let calendar = Calendar.current
+        var cursor = calendar.startOfDay(for: now)
+        var count = 0
+        // Today counts once it has enough; until then the streak runs up to yesterday.
+        if day(for: cursor).walkSeconds + todayExtra < Self.walkStreakMinimum {
+            cursor = calendar.date(byAdding: .day, value: -1, to: cursor)!
+        }
+        while day(for: cursor).walkSeconds + (calendar.isDate(cursor, inSameDayAs: now) ? todayExtra : 0) >= Self.walkStreakMinimum {
             count += 1
             cursor = calendar.date(byAdding: .day, value: -1, to: cursor)!
         }

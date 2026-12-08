@@ -25,6 +25,9 @@ enum Stats {
         var goodDays = 0
         var activeDays = 0
         var streak = 0
+        var walkSeconds: TimeInterval = 0
+        var walkMeters = 0.0
+        var walkStreak = 0
 
         var adherence: Double? { counted > 0 ? adherencePoints / Double(counted) : nil }
     }
@@ -121,12 +124,34 @@ enum Stats {
         }
     }
 
-    /// Totals for a period. The current block is added live so "today" never lags behind the menu bar.
+    /// Step length for the step estimate. Fixed: a pad reports distance, not steps.
+    static let strideMeters = 0.75
+
+    static func distance(_ meters: Double) -> String {
+        meters < 1000 ? "\(Int(meters.rounded())) m" : String(format: "%.2f km", meters / 1000)
+    }
+
+    static func steps(_ meters: Double) -> String {
+        let count = Int((meters / strideMeters).rounded())
+        return count.formatted(.number.grouping(.automatic))
+    }
+
+    /// The part of a walking session inside an interval, so a session over midnight counts on both days.
+    private static func share(of session: WalkingSession, in interval: DateInterval) -> (seconds: TimeInterval, meters: Double) {
+        let length = session.end.timeIntervalSince(session.start)
+        guard length > 0 else { return (0, 0) }
+        let overlap = max(0, min(session.end, interval.end).timeIntervalSince(max(session.start, interval.start)))
+        return (session.seconds * overlap / length, session.meters * overlap / length)
+    }
+
+    /// Totals for a period. The current block is added live so "today" never lags behind the menu bar,
+    /// and so is the walking session in progress.
     static func summary(
         period: Period,
         history: History,
         live: ActivityTracker.Snapshot?,
         blockStart: Date?,
+        walking: WalkingSession? = nil,
         now: Date = Date()
     ) -> Summary {
         var summary = Summary()
@@ -139,6 +164,8 @@ enum Stats {
             summary.taken += day.taken
             summary.counted += day.counted
             summary.adherencePoints += Double(day.followed) + 0.5 * Double(day.late)
+            summary.walkSeconds += day.walkSeconds
+            summary.walkMeters += day.walkMeters
             if day.work > 0 || day.due > 0 { summary.activeDays += 1 }
             if let adherence = day.adherence, adherence >= 0.75 { summary.goodDays += 1 }
         }
@@ -152,7 +179,13 @@ enum Stats {
                 summary.rest += seconds
             }
         }
+        if let walking {
+            let part = share(of: walking, in: interval)
+            summary.walkSeconds += part.seconds
+            summary.walkMeters += part.meters
+        }
         summary.streak = history.streak(asOf: now)
+        summary.walkStreak = history.walkStreak(asOf: now, todayExtra: walking.map { share(of: $0, in: Self.interval(for: .day, now: now)).seconds } ?? 0)
         return summary
     }
 }
