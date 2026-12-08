@@ -102,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.history.recordWalk(start: session.start, end: session.end, meters: session.meters)
         }
         WalkingPadMonitor.shared.start()
+        WalkingPadHotKeys.shared.start()
         tick()
         // The icon follows the belt at once, not at the next poll. Published values arrive before the
         // property changes, so hop to the next run loop pass before reading the activity.

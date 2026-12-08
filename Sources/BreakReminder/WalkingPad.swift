@@ -172,6 +172,10 @@ final class WalkingPadMonitor: NSObject, ObservableObject {
     @Published private(set) var status: Status = .off
     @Published private(set) var reading: TreadmillReading?
     @Published private(set) var nearby: [Pad] = []
+    /// The pad's supported speeds, once read. Nil until then or for pads that do not report it.
+    @Published private(set) var speedRange: FTMS.SpeedRange?
+    /// True once the pad's control point was found, so commands can be sent.
+    @Published private(set) var canControl = false
 
     var activity: PadActivity {
         Self.activity(status: status, reading: reading)
@@ -186,6 +190,13 @@ final class WalkingPadMonitor: NSObject, ObservableObject {
     private var peripheral: CBPeripheral?
     private var discovered: [UUID: CBPeripheral] = [:]
     private var recorder = WalkingSessionRecorder()
+    private var controlPoint: CBCharacteristic?
+    private var hasControl = false
+    private var commandQueue: [FTMS.Command] = []
+    private var inFlight: FTMS.Command?
+    private var commandTimeout: DispatchWorkItem?
+    /// The last speed asked for, so two quick presses add up before the pad has reported the first.
+    private var requestedSpeed: (kmh: Double, at: Date)?
     /// Called with each finished walking session, for the history.
     var onSession: ((WalkingSession) -> Void)?
     private var appliedEnabled = false
@@ -239,8 +250,20 @@ final class WalkingPadMonitor: NSObject, ObservableObject {
         if let session = recorder.flush() { onSession?(session) }
     }
 
+    private func resetControl() {
+        commandTimeout?.cancel()
+        commandQueue = []
+        inFlight = nil
+        hasControl = false
+        controlPoint = nil
+        requestedSpeed = nil
+        canControl = false
+    }
+
     private func shutDown() {
         flushSession()
+        resetControl()
+        speedRange = nil
         central?.stopScan()
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         peripheral = nil
@@ -282,6 +305,83 @@ final class WalkingPadMonitor: NSObject, ObservableObject {
         status = pad.state == .connected ? .connected : .waiting
         if pad.state == .disconnected { central?.connect(pad) }
         if pad.state == .connected { pad.discoverServices([FTMS.service]) }
+    }
+
+    // MARK: Control
+
+    /// Runs a hotkey action. Every outcome is shown on screen, since a key press has no other feedback.
+    func perform(_ action: PadAction) {
+        guard status == .connected, canControl else {
+            PadReadout.shared.show(status == .connected ? "This pad does not accept commands" : "Walking pad not connected")
+            return
+        }
+        switch action {
+        case .toggle:
+            send([activity == .walking ? .stop : .start])
+        case .faster, .slower:
+            guard activity == .walking, let speed = reading?.speedKmh else {
+                PadReadout.shared.show("Start the belt first")
+                return
+            }
+            let base = requestedSpeed.flatMap { Date().timeIntervalSince($0.at) < 3 ? $0.kmh : nil } ?? speed
+            let step = Settings.walkingPadSpeedStep
+            let target = FTMS.targetSpeed(current: base, delta: action == .faster ? step : -step,
+                                          range: speedRange, userMax: Settings.walkingPadMaxSpeed)
+            guard abs(target - base) > 0.001 else {
+                PadReadout.shared.show(action == .faster ? "Already at the top speed" : "Already at the lowest speed")
+                return
+            }
+            requestedSpeed = (target, Date())
+            send([.setSpeed(kmh: target)])
+        }
+    }
+
+    private func send(_ commands: [FTMS.Command]) {
+        commandQueue.append(contentsOf: commands)
+        pumpCommands()
+    }
+
+    /// One command at a time: the pad answers each before the next is sent. Control is requested first.
+    private func pumpCommands() {
+        guard inFlight == nil, let next = commandQueue.first, let peripheral, let controlPoint else { return }
+        let command: FTMS.Command
+        if !hasControl, next != .requestControl {
+            command = .requestControl
+        } else {
+            command = commandQueue.removeFirst()
+        }
+        inFlight = command
+        peripheral.writeValue(Data(command.bytes), for: controlPoint, type: .withResponse)
+        commandTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in self?.failCommand("The pad did not answer") }
+        commandTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: timeout)
+    }
+
+    private func handleResponse(_ data: Data) {
+        guard let response = FTMS.parseResponse(data), let command = inFlight, response.opcode == command.opcode else { return }
+        commandTimeout?.cancel()
+        guard response.result == .success else {
+            if response.result == .controlNotPermitted { hasControl = false }
+            failCommand(response.result?.message ?? "The pad refused that")
+            return
+        }
+        inFlight = nil
+        switch command {
+        case .requestControl: hasControl = true
+        case .start: PadReadout.shared.show("Walking pad started")
+        case .stop: PadReadout.shared.show("Walking pad stopped"); requestedSpeed = nil
+        case .setSpeed(let kmh): PadReadout.shared.show(String(format: "%.1f km/h", kmh))
+        }
+        pumpCommands()
+    }
+
+    private func failCommand(_ message: String) {
+        commandTimeout?.cancel()
+        commandQueue = []
+        inFlight = nil
+        requestedSpeed = nil
+        PadReadout.shared.show(message)
     }
 
     /// Chooses a pad from the nearby list.
@@ -359,6 +459,7 @@ extension WalkingPadMonitor: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral gone: CBPeripheral, error: Error?) {
         guard gone.identifier == peripheral?.identifier else { return }
         reading = nil
+        resetControl()
         // Pads drop the link in standby. Ask again: it connects when the pad is back.
         status = .waiting
         central.connect(gone)
@@ -368,21 +469,46 @@ extension WalkingPadMonitor: CBCentralManagerDelegate {
 extension WalkingPadMonitor: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         for service in peripheral.services ?? [] where service.uuid == FTMS.service {
-            peripheral.discoverCharacteristics([FTMS.treadmillData], for: service)
+            peripheral.discoverCharacteristics([FTMS.treadmillData, FTMS.controlPoint, FTMS.speedRange], for: service)
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        for characteristic in service.characteristics ?? [] where characteristic.uuid == FTMS.treadmillData {
-            peripheral.setNotifyValue(true, for: characteristic)
+        for characteristic in service.characteristics ?? [] {
+            switch characteristic.uuid {
+            case FTMS.treadmillData:
+                peripheral.setNotifyValue(true, for: characteristic)
+            case FTMS.controlPoint:
+                // Answers to commands arrive as indications, so subscribe before writing anything.
+                controlPoint = characteristic
+                canControl = characteristic.properties.contains(.write)
+                peripheral.setNotifyValue(true, for: characteristic)
+            case FTMS.speedRange:
+                peripheral.readValue(for: characteristic)
+            default:
+                break
+            }
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard characteristic.uuid == FTMS.treadmillData, let data = characteristic.value,
-              let parsed = FTMS.parseTreadmillData(data) else { return }
-        reading = parsed
-        if let session = recorder.add(parsed, at: Date()) { onSession?(session) }
+        guard let data = characteristic.value else { return }
+        switch characteristic.uuid {
+        case FTMS.treadmillData:
+            guard let parsed = FTMS.parseTreadmillData(data) else { return }
+            reading = parsed
+            if let session = recorder.add(parsed, at: Date()) { onSession?(session) }
+        case FTMS.speedRange:
+            speedRange = FTMS.parseSpeedRange(data)
+        case FTMS.controlPoint:
+            handleResponse(data)
+        default:
+            break
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        if characteristic.uuid == FTMS.controlPoint, let error { failCommand("Could not reach the pad (\(error.localizedDescription))") }
     }
 }
 
