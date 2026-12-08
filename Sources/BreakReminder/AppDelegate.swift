@@ -305,7 +305,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             carrySeconds: Settings.carrySeconds, lastWorkSeconds: snapshot.lastWorkLoadSeconds,
             workLimit: Settings.workLimit, restThreshold: Settings.restThreshold, carryOver: Settings.carryOverRest
         ))
-        tracker.walkingWeight = Settings.walkingWeight
     }
 
     // MARK: - Warning blink
