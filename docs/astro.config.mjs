@@ -22,6 +22,8 @@ export default defineConfig({
             sidebar: [
                 'install',
                 'how-it-works',
+                'why-breaks-work',
+                'compare',
                 'appearance',
                 'settings',
                 'walking-pad',
