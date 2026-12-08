@@ -3,6 +3,8 @@
 A tiny macOS menu bar app that counts how long you have been working without a pause
 and reminds you through Notification Center to take a break.
 
+Docs: https://vasylherman.github.io/break-reminder/
+
 - Work time is measured from system-wide keyboard, mouse and trackpad activity.
 - Rest starts after the input has been idle for 5 minutes (configurable). The work counter resets.
 - After 25 minutes of continuous work (configurable) a notification fires with a sound (Submarine by default), then repeats every 10 minutes until you rest.
