@@ -289,3 +289,27 @@ extension WalkingPadMonitor: CBPeripheralDelegate {
         reading = parsed
     }
 }
+
+/// The menu bar glyph shown while the walking pad reports a moving belt: an SF Symbol walking figure.
+enum WalkerGlyph {
+    /// Same ink as the heart's level, so the item keeps its weight in the menu bar.
+    static let opacity: CGFloat = ScoreHeart.levelOpacity
+
+    /// The figure centered on a square canvas, tinted with `color`. Dynamic colors resolve when the image
+    /// is drawn, so it follows the menu bar appearance like the heart does.
+    static func canvas(_ size: CGFloat, pointSize: CGFloat, color: NSColor) -> NSImage {
+        let symbol = NSImage(systemSymbolName: "figure.walk", accessibilityDescription: "Walking")?
+            .withSymbolConfiguration(.init(pointSize: pointSize, weight: .semibold))
+        let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            guard let symbol else { return true }
+            let scale = min(rect.width / symbol.size.width, rect.height / symbol.size.height, 1)
+            let w = symbol.size.width * scale, h = symbol.size.height * scale
+            symbol.draw(in: NSRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h))
+            color.withAlphaComponent(opacity).setFill()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+}
