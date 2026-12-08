@@ -11,6 +11,7 @@ struct StatsView: View {
     @State private var previous = Stats.Summary()
     @State private var rows: [Stats.DayRow] = []
     @State private var blocks: [History.Block] = []
+    @State private var walks: [History.Walk] = []
     @State private var skippedAt: [Date] = []
     @State private var live: (ActivityTracker.Snapshot?, Date?) = (nil, nil)
     @State private var hoverText: String?
@@ -64,7 +65,7 @@ struct StatsView: View {
     private var visual: some View {
         switch period {
         case .day:
-            DayTimeline(blocks: blocks, live: live, skippedAt: skippedAt, hoverText: $hoverText)
+            DayTimeline(blocks: blocks, walks: walks, liveWalk: WalkingPadMonitor.shared.liveSession, live: live, skippedAt: skippedAt, hoverText: $hoverText)
         case .week:
             weekBars
         case .month:
@@ -216,6 +217,7 @@ struct StatsView: View {
         rows = Stats.dayRows(period: period, history: history, live: live.0, blockStart: live.1)
         let today = Stats.interval(for: .day)
         blocks = history.blocks(in: today)
+        walks = history.walks(in: today)
         skippedAt = history.events(in: today).filter { $0.outcome == .skipped }.map(\.dueAt)
     }
 }
@@ -223,13 +225,19 @@ struct StatsView: View {
 /// Today as a strip: work blocks in the label color, rests in green, a red tick where a break was skipped.
 private struct DayTimeline: View {
     let blocks: [History.Block]
+    let walks: [History.Walk]
+    let liveWalk: WalkingSession?
     let live: (ActivityTracker.Snapshot?, Date?)
     let skippedAt: [Date]
     @Binding var hoverText: String?
 
+    private var allWalks: [History.Walk] {
+        walks + (liveWalk.map { [History.Walk(start: $0.start, end: $0.end)] } ?? [])
+    }
+
     private var range: DateInterval? {
         let now = Date()
-        var starts = blocks.map(\.start)
+        var starts = blocks.map(\.start) + allWalks.map(\.start)
         if let start = live.1, live.0 != nil { starts.append(start) }
         guard let first = starts.min() else { return nil }
         return DateInterval(start: first, end: max(now, first.addingTimeInterval(60)))
@@ -276,6 +284,14 @@ private struct DayTimeline: View {
                             .frame(width: max(2, x1 - x0 - 2), height: trackHeight)
                             .offset(x: x0 + 1, y: trackY)
                     }
+                    // Walking on the pad: a green-blue strip under the track.
+                    ForEach(Array(allWalks.enumerated()), id: \.offset) { _, walk in
+                        let x0 = x(max(walk.start, range.start), in: range, width: width)
+                        let x1 = x(min(walk.end, range.end), in: range, width: width)
+                        Capsule().fill(Color.blue.opacity(0.85))
+                            .frame(width: max(3, x1 - x0), height: 4)
+                            .offset(x: x0, y: trackY + trackHeight + 2)
+                    }
                     // Skipped breaks.
                     ForEach(Array(skippedAt.enumerated()), id: \.offset) { _, date in
                         Capsule().fill(Color.red)
@@ -284,10 +300,10 @@ private struct DayTimeline: View {
                     }
                     // Time labels.
                     Text(f.string(from: range.start)).font(.caption2).foregroundStyle(.secondary)
-                        .offset(y: trackY + trackHeight + 6)
+                        .offset(y: trackY + trackHeight + 10)
                     Text("now").font(.caption2).foregroundStyle(.secondary)
                         .frame(width: width, alignment: .trailing)
-                        .offset(y: trackY + trackHeight + 6)
+                        .offset(y: trackY + trackHeight + 10)
                 }
                 // Offsets do not affect layout, so size the container to the whole area for hit testing.
                 .frame(width: width, height: geo.size.height, alignment: .topLeading)
@@ -301,7 +317,7 @@ private struct DayTimeline: View {
                     DispatchQueue.main.async { hoverText = text }
                 }
             } else {
-                Text("The timeline fills in as you work: focus in grey, rests in green, skipped breaks as red ticks.")
+                Text("The timeline fills in as you work: focus in grey, rests in green, walking in blue, skipped breaks as red ticks.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -310,6 +326,9 @@ private struct DayTimeline: View {
     }
 
     private func describe(at date: Date, formatter: DateFormatter) -> String? {
+        if let walk = allWalks.first(where: { $0.start <= date && date <= $0.end }) {
+            return "Walking \(formatter.string(from: walk.start)) to \(formatter.string(from: walk.end)), \(TimeFormat.minutes(walk.end.timeIntervalSince(walk.start)))"
+        }
         if let block = blocks.first(where: { $0.start <= date && date <= $0.end }) {
             let kind = block.kind == .working ? "Focus" : "Rest"
             return "\(kind) \(formatter.string(from: block.start)) to \(formatter.string(from: block.end)), \(TimeFormat.minutes(block.end.timeIntervalSince(block.start)))"
