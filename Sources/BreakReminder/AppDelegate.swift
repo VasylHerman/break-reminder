@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreText
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -12,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var tracker: ActivityTracker!
     private var progressBorder: ProgressBorder?
     private var appearanceObservation: NSKeyValueObservation?
+    private var padObservation: AnyCancellable?
     private var lastSnapshot: ActivityTracker.Snapshot?
     private lazy var settingsWindow = SettingsWindowController()
     /// Lazy so the file is read only after older copies have quit and saved theirs.
@@ -60,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // Carry what the rest did not recover into the next block.
                 let gauge = RecoveryGauge.evaluate(RecoveryGauge.Input(
                     state: .resting, currentSeconds: end.timeIntervalSince(start), idleSeconds: 0,
-                    carrySeconds: Settings.carrySeconds, lastWorkSeconds: self.lastSnapshot?.lastWorkSeconds,
+                    carrySeconds: Settings.carrySeconds, lastWorkSeconds: self.lastSnapshot?.lastWorkLoadSeconds,
                     workLimit: Settings.workLimit, restThreshold: Settings.restThreshold, carryOver: Settings.carryOverRest
                 ))
                 Settings.carrySeconds = gauge.level * Settings.workLimit
@@ -98,6 +100,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notifier.requestAuthorization()
         WalkingPadMonitor.shared.start()
         tick()
+        // The icon follows the belt at once, not at the next poll. Published values arrive before the
+        // property changes, so hop to the next run loop pass before reading the activity.
+        let pad = WalkingPadMonitor.shared
+        padObservation = Publishers.CombineLatest(pad.$status, pad.$reading)
+            .map { WalkingPadMonitor.activity(status: $0, reading: $1) }
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.tick() }
 
         // .common mode keeps the title updating while the menu is open.
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in self?.tick() }
@@ -154,7 +165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // A long gap between ticks means the Mac slept: do not read the jump as a finished rest.
         if let last = lastTickAt, now.timeIntervalSince(last) > Self.pollInterval * 3 { wasUnwinding = false }
         lastTickAt = now
-        let snapshot = tracker.tick(now: now)
+        tracker.walkingWeight = Settings.walkingWeight
+        let snapshot = tracker.tick(now: now, walking: WalkingPadMonitor.shared.activity == .walking)
         lastSnapshot = snapshot
         updateSmartPause(now: now)
         evaluateFirmnessIfDue(now: now)
@@ -208,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Logs one "break due" event per work block when the limit is reached, and expires stale ones.
     private func recordDueIfNeeded(_ snapshot: ActivityTracker.Snapshot, now: Date) {
         history.expirePending(now: now)
-        guard snapshot.state == .working, snapshot.currentSeconds >= Settings.workLimit else { return }
+        guard snapshot.state == .working, snapshot.workSeconds >= Settings.workLimit else { return }
         let blockStart = tracker.currentBlockStart
         if dueRecordedFor != blockStart {
             dueRecordedFor = blockStart
@@ -222,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             smartPauseEndedAt = now
             // Over the limit when the pause ends and no reminder went out in this block yet: the held
             // reminder goes out once the wait is over. A block already reminded is not reminded again.
-            if let snapshot = lastSnapshot, snapshot.state == .working, snapshot.currentSeconds >= Settings.workLimit,
+            if let snapshot = lastSnapshot, snapshot.state == .working, snapshot.workSeconds >= Settings.workLimit,
                tracker.lastReminder == nil {
                 heldReminder = (ended, now.addingTimeInterval(Settings.smartPauseGrace))
             }
@@ -234,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// interval or the firmness level, since it is the block's reminder and not a repeat.
     private func deliverHeldReminder(_ snapshot: ActivityTracker.Snapshot, now: Date) -> Bool {
         guard let held = heldReminder else { return false }
-        if snapshot.state != .working || snapshot.currentSeconds < Settings.workLimit {
+        if snapshot.state != .working || snapshot.workSeconds < Settings.workLimit {
             heldReminder = nil     // a rest started, or the timer was reset
             return false
         }
@@ -260,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func remindIfNeeded(_ snapshot: ActivityTracker.Snapshot, now: Date) {
         if deliverHeldReminder(snapshot, now: now) { return }
-        guard snapshot.state == .working, snapshot.currentSeconds >= Settings.workLimit else { return }
+        guard snapshot.state == .working, snapshot.workSeconds >= Settings.workLimit else { return }
         if remindersHeld { return }
         let repeated = tracker.lastReminder != nil
         if let last = tracker.lastReminder {
@@ -281,6 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard accessibility || Settings.signature != appliedSettings else { return }
         appliedSettings = Settings.signature
         tracker.restThreshold = Settings.restThreshold
+        tracker.walkingWeight = Settings.walkingWeight
         tick()
     }
 
@@ -288,8 +301,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func gauge(for snapshot: ActivityTracker.Snapshot) -> RecoveryGauge.Output {
         RecoveryGauge.evaluate(RecoveryGauge.Input(
-            state: snapshot.state, currentSeconds: snapshot.currentSeconds, idleSeconds: snapshot.idleSeconds,
-            carrySeconds: Settings.carrySeconds, lastWorkSeconds: snapshot.lastWorkSeconds,
+            state: snapshot.state, currentSeconds: snapshot.workSeconds, idleSeconds: snapshot.idleSeconds,
+            carrySeconds: Settings.carrySeconds, lastWorkSeconds: snapshot.lastWorkLoadSeconds,
             workLimit: Settings.workLimit, restThreshold: Settings.restThreshold, carryOver: Settings.carryOverRest
         ))
     }
@@ -313,7 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return wasBeating ? 60 / Double(max(Settings.beatNormalBPM, 1)) : nil
         }
         guard snapshot.state == .working else { return nil }
-        let elapsed = snapshot.currentSeconds + now.timeIntervalSince(snapshot.takenAt)
+        let elapsed = snapshot.workSeconds + now.timeIntervalSince(snapshot.takenAt)
         let remaining = Settings.workLimit - elapsed
         let bpm: Double
         if calmOnly {
@@ -389,15 +402,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusItemAppearance = button.effectiveAppearance.name
         }
         let counterStyle = Settings.counterStyle
-        let time = TimeFormat.counter(snapshot.currentSeconds, showUnit: counterStyle == .numberWithUnit)
+        let time = TimeFormat.counter(snapshot.workSeconds, showUnit: counterStyle == .numberWithUnit)
 
         let phase: CounterPhase
         let description: String
         switch snapshot.state {
-        case .working where snapshot.currentSeconds >= Settings.workLimit:
+        case .working where snapshot.workSeconds >= Settings.workLimit:
             phase = .over
             description = "Over work limit"
-        case .working where Settings.warnBefore > 0 && snapshot.currentSeconds >= Settings.workLimit - Settings.warnBefore:
+        case .working where Settings.warnBefore > 0 && snapshot.workSeconds >= Settings.workLimit - Settings.warnBefore:
             phase = .warning
             description = "Break coming up"
         case .working:
@@ -415,7 +428,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             glyph: Settings.counterStyle.isGlyph
         )
 
-        var tooltip = "Break Reminder \(Updater.currentVersion)\n\(description): \(TimeFormat.minutes(snapshot.currentSeconds))"
+        var tooltip = "Break Reminder \(Updater.currentVersion)\n\(description): \(TimeFormat.minutes(snapshot.workSeconds))"
+        if snapshot.walking, snapshot.state == .working, Settings.walkingWeight < 1 {
+            tooltip += "\nWalking: the work limit is \(Settings.walkingLimitFactorLabel) longer"
+        }
 
         // Weekly score: a heart beside the counter, or the counter itself.
         let week = Stats.summary(period: .week, history: history, live: snapshot, blockStart: tracker.currentBlockStart)
@@ -438,13 +454,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             progressBorder?.glyphCanvas = 22
             // Rasterizing the heart is the costly part of a tick: redo it only when its look changes.
             let fill = week.adherence ?? 0
-            let heartKey = "\(Settings.heartLevelStyle.rawValue)|\(Int((fill * 100).rounded()))|\(button.effectiveAppearance.name.rawValue)"
+            let heartKey = snapshot.walking
+                ? "walking|\(button.effectiveAppearance.name.rawValue)"
+                : "\(Settings.heartLevelStyle.rawValue)|\(Int((fill * 100).rounded()))|\(button.effectiveAppearance.name.rawValue)"
             if heartKey != lastHeartKey {
                 lastHeartKey = heartKey
-                progressBorder?.setGlyph(
-                    body: ScoreHeart.canvas(fill: fill, color: .labelColor, canvas: 22, parts: .body),
-                    level: ScoreHeart.canvas(fill: fill, color: .labelColor, canvas: 22, parts: .level)
-                )
+                if snapshot.walking {
+                    // While the belt moves, the walking figure takes the heart's place; the ring keeps the gauge.
+                    progressBorder?.setGlyph(body: WalkerGlyph.canvas(22, pointSize: 14, color: .labelColor), level: nil)
+                } else {
+                    progressBorder?.setGlyph(
+                        body: ScoreHeart.canvas(fill: fill, color: .labelColor, canvas: 22, parts: .body),
+                        level: ScoreHeart.canvas(fill: fill, color: .labelColor, canvas: 22, parts: .level)
+                    )
+                }
             }
             // The ring stays in the neutral tone in every state; the blink carries the warning.
             let ringColor = theme.outlineColor(for: .working, highContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast, glyph: true)
@@ -457,13 +480,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.attributedTitle = NSAttributedString(string: "")
             progressBorder?.ringDiameter = 16
             progressBorder?.glyphCanvas = 18
-            let dot = Self.dotImage(color: (phase == .working ? NSColor.labelColor : borderColor)
-                                        .withAlphaComponent(ScoreHeart.levelOpacity))
+            let dot = snapshot.walking
+                ? WalkerGlyph.canvas(18, pointSize: 11, color: phase == .working ? NSColor.labelColor : borderColor)
+                : Self.dotImage(color: (phase == .working ? NSColor.labelColor : borderColor)
+                                    .withAlphaComponent(ScoreHeart.levelOpacity))
             button.image = heart.map { ScoreHeart.compose(heart: $0, with: dot) } ?? dot
         } else {
             lastHeartKey = nil
             progressBorder?.setGlyph(body: nil, level: nil)
-            button.image = heart
+            // The walking figure sits before the minutes while the belt moves.
+            let walker = snapshot.walking ? WalkerGlyph.canvas(14, pointSize: 12, color: color) : nil
+            button.image = walker.map { figure in heart.map { ScoreHeart.compose(heart: $0, with: figure) } ?? figure } ?? heart
             button.attributedTitle = NSAttributedString(
                 string: time,
                 attributes: [.foregroundColor: color, .font: Self.counterFont]
@@ -587,7 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notifier.checkAuthorization { [weak self] allowed in self?.notificationsOffItem.isHidden = allowed }
         let snapshot = tracker.tick()
         lastSnapshot = snapshot
-        let time = TimeFormat.minutes(snapshot.currentSeconds)
+        let time = TimeFormat.minutes(snapshot.workSeconds)
         switch snapshot.state {
         case .working:
             stateLine.title = "Working for \(time) (limit \(Settings.workLimitMinutes)m)"

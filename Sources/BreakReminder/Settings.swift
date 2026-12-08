@@ -51,6 +51,7 @@ enum Settings {
         static let walkingPadEnabled = "walkingPadEnabled"
         static let walkingPadID = "walkingPadID"
         static let walkingPadName = "walkingPadName"
+        static let walkingLimitFactor = "walkingLimitFactor"
     }
 
     static let defaultReminderTitle = "Time for a break"
@@ -102,6 +103,7 @@ enum Settings {
             Key.firmnessMode: FirmnessMode.automatic.rawValue,
             Key.autoFirmness: Firmness.normal.rawValue,
             Key.walkingPadEnabled: false,
+            Key.walkingLimitFactor: 2.0,
         ])
     }
 
@@ -117,7 +119,7 @@ enum Settings {
                     Key.smartPauseScreenShare, Key.smartPauseFullscreen, Key.smartPauseGrace,
                     Key.checkForUpdates, Key.autoInstallUpdates, Key.lastUpdateCheck, Key.latestKnownVersion,
                     Key.firmnessMode, Key.autoFirmness, Key.autoFirmnessDay, Key.autoSteppedDown,
-                    Key.steppedDownCardDay, Key.walkingPadEnabled, Key.walkingPadID, Key.walkingPadName] {
+                    Key.steppedDownCardDay, Key.walkingPadEnabled, Key.walkingPadID, Key.walkingPadName, Key.walkingLimitFactor] {
             defaults.removeObject(forKey: key)
         }
     }
@@ -212,6 +214,19 @@ enum Settings {
     static var walkingPadName: String {
         get { defaults.string(forKey: Key.walkingPadName) ?? "" }
         set { defaults.set(newValue, forKey: Key.walkingPadName) }
+    }
+
+    /// How many times longer the work limit is while walking on the pad: 1 counts walking as normal work.
+    static var walkingLimitFactor: Double {
+        get { min(max(1, defaults.double(forKey: Key.walkingLimitFactor)), 4) }
+        set { defaults.set(newValue, forKey: Key.walkingLimitFactor) }
+    }
+    /// Share of work time that counts while walking. 1 unless a pad is switched on.
+    static var walkingWeight: Double { walkingPadEnabled ? 1 / walkingLimitFactor : 1 }
+    /// "2x" or "1.5x" for the tooltip and the settings.
+    static var walkingLimitFactorLabel: String {
+        let f = walkingLimitFactor
+        return f == f.rounded() ? "\(Int(f))×" : String(format: "%.1f×", f)
     }
 
     static var smartPauseGraceMinutes: Int {
@@ -379,7 +394,7 @@ enum Settings {
 
     /// Cheap fingerprint of every user setting, used to detect real changes.
     static var signature: String {
-        "\(workLimitMinutes)|\(restThresholdMinutes)|\(warnBeforeMinutes)|\(remindEveryMinutes)|\(notificationSound)|\(beatNormalBPM)|\(beatWarningBPM)|\(beatOverBPM)|\(beatWhileWorking)|\(carryOverRest)|\(beatBody)|\(beatLevel)|\(beatArc)|\(outlineStyle.rawValue)|\(outlineSpanPercent)|\(counterStyle.rawValue)|\(showScore)|\(heartLevelStyle.rawValue)|\(theme.rawValue)|\(firmnessMode.rawValue)"
+        "\(workLimitMinutes)|\(restThresholdMinutes)|\(warnBeforeMinutes)|\(remindEveryMinutes)|\(notificationSound)|\(beatNormalBPM)|\(beatWarningBPM)|\(beatOverBPM)|\(beatWhileWorking)|\(carryOverRest)|\(beatBody)|\(beatLevel)|\(beatArc)|\(outlineStyle.rawValue)|\(outlineSpanPercent)|\(counterStyle.rawValue)|\(showScore)|\(heartLevelStyle.rawValue)|\(theme.rawValue)|\(firmnessMode.rawValue)|\(walkingWeight)"
     }
 
     static var workLimit: TimeInterval { TimeInterval(workLimitMinutes * 60) }

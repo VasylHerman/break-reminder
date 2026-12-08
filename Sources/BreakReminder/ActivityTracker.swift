@@ -16,6 +16,13 @@ final class ActivityTracker {
         let state: ActivityState
         /// Seconds spent in the current state.
         let currentSeconds: TimeInterval
+        /// Work load of the current block: the time worked, with time on the walking pad counted at
+        /// its reduced weight. Equal to `currentSeconds` when resting or when nothing was walked.
+        let workSeconds: TimeInterval
+        /// Work load of the most recently completed work block, for the recovery gauge.
+        let lastWorkLoadSeconds: TimeInterval?
+        /// Whether the pad reported walking at this tick.
+        let walking: Bool
         /// Length of the most recently completed work block.
         let lastWorkSeconds: TimeInterval?
         /// Length of the most recently completed rest.
@@ -38,6 +45,13 @@ final class ActivityTracker {
     private var lastWorkSeconds: TimeInterval?
     private var lastRestSeconds: TimeInterval?
 
+    /// Share of work time that counts while walking on the pad: 1 counts it in full, 0.5 at half speed
+    /// (the work limit is twice as long while walking).
+    var walkingWeight: Double = 1
+    /// Work seconds forgiven in the current block because they were spent walking.
+    private var workCredit: TimeInterval = 0
+    private var lastWorkLoad: TimeInterval?
+
     /// Time of the last reminder in the current work block, kept here so it survives restarts.
     var lastReminder: Date?
 
@@ -56,6 +70,8 @@ final class ActivityTracker {
         var lastRestSeconds: TimeInterval?
         var lastReminder: Date?
         var savedAt: Date
+        var workCredit: TimeInterval?
+        var lastWorkLoad: TimeInterval?
     }
 
     private static let storageKey = "trackerState"
@@ -93,6 +109,7 @@ final class ActivityTracker {
 
         lastWorkSeconds = saved.lastWorkSeconds
         lastRestSeconds = saved.lastRestSeconds
+        lastWorkLoad = saved.lastWorkLoad
 
         let gap = now.timeIntervalSince(saved.savedAt)
         guard gap >= 0, gap < restThreshold else { return }
@@ -100,6 +117,7 @@ final class ActivityTracker {
         state = saved.state
         stateStart = saved.stateStart
         lastReminder = saved.lastReminder
+        workCredit = saved.workCredit ?? 0
     }
 
     private func persist(now: Date) {
@@ -109,7 +127,9 @@ final class ActivityTracker {
             lastWorkSeconds: lastWorkSeconds,
             lastRestSeconds: lastRestSeconds,
             lastReminder: lastReminder,
-            savedAt: now
+            savedAt: now,
+            workCredit: workCredit,
+            lastWorkLoad: lastWorkLoad
         )
         if let data = try? JSONEncoder().encode(snapshot) {
             defaults.set(data, forKey: Self.storageKey)
@@ -135,17 +155,30 @@ final class ActivityTracker {
         state = .working
         stateStart = now
         lastReminder = nil
+        workCredit = 0
         persist(now: now)
     }
 
+    /// Ends the work block that ran from `stateStart` to `end`, keeping its length and its work load.
+    private func finishWork(until end: Date) {
+        let length = max(0, end.timeIntervalSince(stateStart))
+        lastWorkSeconds = length
+        lastWorkLoad = max(0, length - workCredit)
+        workCredit = 0
+    }
+
+    /// `walking` says whether the walking pad reports a moving belt. Work done while walking counts at
+    /// `walkingWeight`, which is how the work limit gets longer while walking.
     @discardableResult
-    func tick(now: Date = Date()) -> Snapshot {
+    func tick(now: Date = Date(), walking: Bool = false) -> Snapshot {
         let idle = idleProvider()
+        let wasWorking = state == .working
+        let step = lastTickAt.map { min(max(0, now.timeIntervalSince($0)), activeWindow) } ?? 0
 
         // No tick for at least the rest threshold: the Mac slept or the app was suspended. The idle
         // clock does not run meanwhile, so the gap is a rest that began at the last tick, not work.
         if state == .working, let last = lastTickAt, now.timeIntervalSince(last) >= restThreshold {
-            lastWorkSeconds = max(0, last.timeIntervalSince(stateStart))
+            finishWork(until: last)
             onBlockEnded?(.working, stateStart, last)
             state = .resting
             stateStart = last
@@ -158,7 +191,7 @@ final class ActivityTracker {
             if idle >= restThreshold {
                 // The rest actually began at the last input event, not when we noticed it.
                 let restStart = now.addingTimeInterval(-idle)
-                lastWorkSeconds = max(0, restStart.timeIntervalSince(stateStart))
+                finishWork(until: restStart)
                 onBlockEnded?(.working, stateStart, restStart)
                 state = .resting
                 stateStart = restStart
@@ -172,13 +205,23 @@ final class ActivityTracker {
                 state = .working
                 stateStart = workStart
                 lastReminder = nil
+                workCredit = 0
             }
         }
 
+        // Walking time inside a block that continued through this tick is forgiven in part.
+        if wasWorking, state == .working, walking {
+            workCredit += step * (1 - min(max(walkingWeight, 0), 1))
+        }
+
         persist(now: now)
+        let elapsed = max(0, now.timeIntervalSince(stateStart))
         return Snapshot(
             state: state,
-            currentSeconds: max(0, now.timeIntervalSince(stateStart)),
+            currentSeconds: elapsed,
+            workSeconds: state == .working ? max(0, elapsed - workCredit) : elapsed,
+            lastWorkLoadSeconds: lastWorkLoad ?? lastWorkSeconds,
+            walking: walking,
             lastWorkSeconds: lastWorkSeconds,
             lastRestSeconds: lastRestSeconds,
             idleSeconds: idle,

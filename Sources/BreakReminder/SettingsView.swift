@@ -466,6 +466,8 @@ struct WalkingPadSettingsView: View {
     @AppStorage(Settings.Key.walkingPadEnabled) private var enabled = false
     @AppStorage(Settings.Key.walkingPadID) private var padID = ""
     @AppStorage(Settings.Key.walkingPadName) private var padName = ""
+    @AppStorage(Settings.Key.walkingLimitFactor) private var limitFactor = 2.0
+    @AppStorage(Settings.Key.workLimit) private var workLimit = 25
     @ObservedObject private var pad = WalkingPadMonitor.shared
 
     var body: some View {
@@ -508,6 +510,22 @@ struct WalkingPadSettingsView: View {
                             }
                         }
                     }
+                }
+                Section("While walking") {
+                    Picker("Work limit", selection: $limitFactor) {
+                        Text("Same as sitting").tag(1.0)
+                        Text("1.5× longer").tag(1.5)
+                        Text("2× longer").tag(2.0)
+                        Text("3× longer").tag(3.0)
+                        Text("4× longer").tag(4.0)
+                    }
+                    Text(limitFactor <= 1
+                         ? "Walking counts as normal work."
+                         : "With a \(workLimit) minute limit, you can work \(Int((Double(workLimit) * limitFactor).rounded())) "
+                           + "minutes while walking. Walking time counts at \(Int((100 / limitFactor).rounded()))% in the counter "
+                           + "and the arc, so a mix of sitting and walking adds up. Sitting counts in full.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Section(padID.isEmpty ? "Pads nearby" : "Your pad") {
                     if !padID.isEmpty {
