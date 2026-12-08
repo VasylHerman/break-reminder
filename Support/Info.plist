@@ -28,6 +28,8 @@
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Break Reminder connects to your walking pad over Bluetooth to know when you are walking. Nothing leaves your Mac.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

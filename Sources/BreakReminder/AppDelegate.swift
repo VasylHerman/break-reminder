@@ -96,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         notifier.requestAuthorization()
+        WalkingPadMonitor.shared.start()
         tick()
 
         // .common mode keeps the title updating while the menu is open.

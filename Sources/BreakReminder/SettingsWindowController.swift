@@ -8,7 +8,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private(set) static var isOpen = false
 
     enum Pane: Int {
-        case stats, general, appearance, reminders, smartPause, about
+        case stats, general, appearance, reminders, smartPause, walkingPad, about
     }
 
     private let tabs = NSTabViewController()
@@ -26,10 +26,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             ("Appearance", "paintbrush", AnyView(AppearanceSettingsView())),
             ("Reminders", "bell", AnyView(ReminderSettingsView())),
             ("Smart Pause", "pause.circle", AnyView(SmartPauseSettingsView())),
+            ("Walking Pad", "figure.walk", AnyView(WalkingPadSettingsView())),
             ("About", "info.circle", AnyView(AboutView())),
         ]
         for pane in panes {
-            let host = NSHostingController(rootView: pane.view.frame(width: 460))
+            let host = NSHostingController(rootView: pane.view.frame(width: 560))
             host.title = pane.title
             host.sizingOptions = [.preferredContentSize]
             let item = NSTabViewItem(viewController: host)

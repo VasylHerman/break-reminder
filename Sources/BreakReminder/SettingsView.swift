@@ -462,6 +462,84 @@ private struct TriggerRow: View {
     }
 }
 
+struct WalkingPadSettingsView: View {
+    @AppStorage(Settings.Key.walkingPadEnabled) private var enabled = false
+    @AppStorage(Settings.Key.walkingPadID) private var padID = ""
+    @AppStorage(Settings.Key.walkingPadName) private var padName = ""
+    @ObservedObject private var pad = WalkingPadMonitor.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $enabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Walking pad").font(.headline)
+                        Text("Connect to a walking pad or treadmill over Bluetooth to see when the belt is moving. "
+                             + "Works with pads that support the standard Bluetooth fitness machine service.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+            }
+            if enabled {
+                Section("Status") {
+                    HStack {
+                        Text(pad.statusText)
+                        Spacer()
+                        if pad.status == .connected {
+                            Image(systemName: "circle.fill").font(.caption2).foregroundStyle(.green)
+                        }
+                    }
+                    if let reading = pad.reading, pad.status == .connected {
+                        LabeledContent("Speed", value: String(format: "%.1f km/h", reading.speedKmh))
+                        if let meters = reading.distanceMeters {
+                            LabeledContent("Distance", value: meters >= 1000
+                                ? String(format: "%.2f km", Double(meters) / 1000) : "\(meters) m")
+                        }
+                        if let seconds = reading.elapsedSeconds {
+                            LabeledContent("Time on the belt", value: String(format: "%d:%02d", seconds / 60, seconds % 60))
+                        }
+                    }
+                    if pad.status == .unauthorized {
+                        Button("Open Bluetooth Privacy Settings…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
+                }
+                Section(padID.isEmpty ? "Pads nearby" : "Your pad") {
+                    if !padID.isEmpty {
+                        LabeledContent(padName.isEmpty ? "Walking pad" : padName) {
+                            Button("Forget") { pad.forget() }
+                        }
+                    } else if pad.nearby.isEmpty {
+                        Text("Turn the pad on and wake it. Nothing found yet.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(pad.nearby) { found in
+                            LabeledContent(found.name) {
+                                Button("Use this pad") { pad.select(found) }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Text("A pad accepts one Bluetooth connection at a time. While Break Reminder is connected, "
+                         + "the pad's own phone app cannot connect, and the other way round. "
+                         + "Turn this off to use the phone app.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct AboutView: View {
     @State private var copied = false
     @State private var confirmReset = false
