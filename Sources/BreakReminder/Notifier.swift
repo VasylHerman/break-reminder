@@ -12,10 +12,16 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     static let steppedDownCategory = "steppedDown"
     static let pauseTodayAction = "pauseToday"
     static let openSettingsAction = "openSettings"
+    static let walkCategory = "breakWalk"
+    static let startWalkingAction = "startWalking"
 
     /// Handlers for the card's buttons, set by the app delegate.
     var onPauseToday: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onStartWalking: (() -> Void)?
+
+    /// Identifiers of reminders sent since the last dismissal, so a started belt can clear them.
+    private var reminderIDs: [String] = []
 
     override init() {
         super.init()
@@ -30,7 +36,12 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 ],
                 intentIdentifiers: []
             )
-            center.setNotificationCategories([category])
+            let walk = UNNotificationCategory(
+                identifier: Self.walkCategory,
+                actions: [UNNotificationAction(identifier: Self.startWalkingAction, title: "Start Walking")],
+                intentIdentifiers: []
+            )
+            center.setNotificationCategories([category, walk])
         }
     }
 
@@ -58,6 +69,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         switch response.actionIdentifier {
         case Self.pauseTodayAction: onPauseToday?()
         case Self.openSettingsAction: onOpenSettings?()
+        case Self.startWalkingAction: onStartWalking?()
         default: break
         }
         completionHandler()
@@ -83,9 +95,17 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// The reminder shown after `minutes` of continuous work, also used for the test button.
     /// `repeated` is true for the second and later reminders of the same block, which get shorter text.
     /// `afterPause` marks the reminder a Smart Pause held: the headline says the call is over.
-    func sendBreakReminder(minutes: Int, repeated: Bool = false, afterPause: SmartPauseReason? = nil) {
-        let (title, body) = Self.reminderText(minutes: minutes, repeated: repeated, afterPause: afterPause)
-        send(title: title, body: body, sound: Settings.notificationSound)
+    func sendBreakReminder(minutes: Int, repeated: Bool = false, afterPause: SmartPauseReason? = nil, walkOffer: Bool = false) {
+        var (title, body) = Self.reminderText(minutes: minutes, repeated: repeated, afterPause: afterPause)
+        if walkOffer { body += " Or walk it off on the pad." }
+        send(title: title, body: body, sound: Settings.notificationSound, category: walkOffer ? Self.walkCategory : nil)
+    }
+
+    /// Removes delivered reminders, for when the belt starts and the reminder is answered.
+    func dismissReminders() {
+        guard hasBundle, !reminderIDs.isEmpty else { return }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: reminderIDs)
+        reminderIDs = []
     }
 
     /// Title and body for a reminder: a suggested activity with an optional prefix in front.
@@ -121,7 +141,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         return (title: title, body: fill(Settings.defaultReminderBody))
     }
 
-    func send(title: String, body: String, sound: String?) {
+    func send(title: String, body: String, sound: String?, category: String? = nil) {
         let soundName = sound.flatMap { $0.isEmpty ? nil : $0 }
         if hasBundle {
             let content = UNMutableNotificationContent()
@@ -131,7 +151,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 // UNNotificationSound looks in /System/Library/Sounds among other places.
                 content.sound = UNNotificationSound(named: UNNotificationSoundName("\(soundName).aiff"))
             }
+            if let category { content.categoryIdentifier = category }
             let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            if category != nil { reminderIDs.append(request.identifier) }
             UNUserNotificationCenter.current().add(request) { error in
                 if let error { NSLog("Notification failed: \(error)") }
             }
