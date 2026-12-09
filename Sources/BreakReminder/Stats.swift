@@ -102,13 +102,20 @@ enum Stats {
         case .day:
             // Under a minute of work is a touch of the keyboard, not a day: say nothing about it.
             guard summary.work >= 60 || summary.due > 0 else { return "Nothing recorded yet today." }
-            var text = "Focused \(TimeFormat.minutes(summary.work))"
-            if summary.due > 0 { text += ", \(summary.taken) of \(summary.due) breaks taken" }
-            if summary.longestWork >= 60, summary.longestWork < summary.work {
-                text += ", longest stretch \(TimeFormat.minutes(summary.longestWork))"
-                if let longestStart { text += " at \(timeFormatter.string(from: longestStart))" }
+            var text = "Focused \(TimeFormat.minutes(summary.work)) today"
+            if summary.due > 0 {
+                text += summary.taken == summary.due && summary.due > 1
+                    ? ", all \(summary.due) breaks taken."
+                    : ", \(summary.taken) of \(summary.due) breaks taken."
+            } else {
+                text += "."
             }
-            return text + "."
+            if summary.longestWork >= 60, summary.longestWork < summary.work {
+                text += " Longest stretch: \(TimeFormat.minutes(summary.longestWork))"
+                if let longestStart { text += ", from \(timeFormatter.string(from: longestStart))" }
+                text += "."
+            }
+            return text
         case .week, .month:
             let name = period == .week ? "week" : "month"
             guard let adherence = summary.adherence else {
@@ -122,6 +129,26 @@ enum Stats {
             }
             return text + "."
         }
+    }
+
+    /// Rests longer than this are time away (sleep, lunch, a day off), not a break, and stay out of the
+    /// day view's rest total and timeline.
+    static let awayAfter: TimeInterval = 2 * 3600
+
+    /// Rest time for the day view: rests up to `awayAfter`, clipped to today and counted from the first
+    /// work of the day, so the night before does not show as ten hours of rest.
+    static func dayRest(blocks: [History.Block], live: (ActivityTracker.Snapshot?, Date?), now: Date = Date()) -> TimeInterval {
+        let today = interval(for: .day, now: now)
+        var total: TimeInterval = 0
+        for block in blocks where block.kind == .resting {
+            let length = block.end.timeIntervalSince(block.start)
+            guard length <= awayAfter else { continue }
+            total += max(0, min(block.end, today.end).timeIntervalSince(max(block.start, today.start)))
+        }
+        if let snapshot = live.0, snapshot.state == .resting, snapshot.currentSeconds <= awayAfter {
+            total += snapshot.currentSeconds
+        }
+        return total
     }
 
     /// Step length for the step estimate. Fixed: a pad reports distance, not steps.

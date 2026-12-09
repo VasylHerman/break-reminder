@@ -41,6 +41,8 @@ struct StatsView: View {
             visual
                 .frame(height: period == .month ? 150 : 110, alignment: .top)
 
+            if period == .day, !blocks.isEmpty || live.0 != nil { legend }
+
             figures
 
             if summary.walkSeconds > 0 { walkingFigures }
@@ -119,6 +121,25 @@ struct StatsView: View {
             text = "\(f.string(from: row.date)): nothing recorded"
         }
         return text
+    }
+
+    private var legend: some View {
+        HStack(spacing: 14) {
+            legendItem(Color.primary.opacity(0.55), "Focus")
+            legendItem(Color.green.opacity(0.8), "Rest")
+            if !walks.isEmpty || WalkingPadMonitor.shared.liveSession != nil { legendItem(Color.blue.opacity(0.85), "Walking") }
+            if !skippedAt.isEmpty { legendItem(Color.red, "Skipped break") }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func legendItem(_ color: Color, _ label: String) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 10, height: 10)
+            Text(label)
+        }
     }
 
     // MARK: Figures
@@ -213,6 +234,7 @@ struct StatsView: View {
         live = liveProvider()
         summary = Stats.summary(period: period, history: history, live: live.0, blockStart: live.1,
                                 walking: WalkingPadMonitor.shared.liveSession)
+        if period == .day { summary.rest = Stats.dayRest(blocks: history.blocks(in: Stats.interval(for: .day)), live: live) }
         previous = Stats.previousSummary(period: period, history: history)
         rows = Stats.dayRows(period: period, history: history, live: live.0, blockStart: live.1)
         let today = Stats.interval(for: .day)
@@ -235,10 +257,34 @@ private struct DayTimeline: View {
         walks + (liveWalk.map { [History.Walk(start: $0.start, end: $0.end)] } ?? [])
     }
 
+    /// Today only, from the first work of the day: last night's rest is not a break, and a long rest
+    /// (sleep, lunch) would squeeze the whole day into a sliver.
+    private var visibleBlocks: [History.Block] {
+        let dayStart = Calendar.current.startOfDay(for: Date())
+        var list = blocks.compactMap { block -> History.Block? in
+            guard block.end > dayStart else { return nil }
+            if block.kind == .resting, block.end.timeIntervalSince(block.start) > Stats.awayAfter { return nil }
+            return History.Block(kind: block.kind, start: max(block.start, dayStart), end: block.end)
+        }
+        if let firstWork = list.first(where: { $0.kind == .working })?.start {
+            list.removeAll { $0.end <= firstWork }
+        }
+        return list
+    }
+
+    private var liveShown: Bool {
+        guard let snapshot = live.0, live.1 != nil else { return false }
+        return snapshot.state == .working || snapshot.currentSeconds <= Stats.awayAfter
+    }
+
+    private var liveStart: Date? {
+        live.1.map { max($0, Calendar.current.startOfDay(for: Date())) }
+    }
+
     private var range: DateInterval? {
         let now = Date()
-        var starts = blocks.map(\.start) + allWalks.map(\.start)
-        if let start = live.1, live.0 != nil { starts.append(start) }
+        var starts = visibleBlocks.map(\.start) + allWalks.map(\.start)
+        if liveShown, let start = liveStart { starts.append(start) }
         guard let first = starts.min() else { return nil }
         return DateInterval(start: first, end: max(now, first.addingTimeInterval(60)))
     }
@@ -248,6 +294,27 @@ private struct DayTimeline: View {
         f.timeStyle = .short
         return f
     }()
+
+    private static let hourFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "H:mm"
+        return f
+    }()
+
+    /// Whole hours inside the range (every second hour for a long day), away from both edges.
+    private func hourTicks(in range: DateInterval) -> [Date] {
+        let step: TimeInterval = range.duration > 9 * 3600 ? 7200 : 3600
+        // Whole hours in the local time zone, not in UTC.
+        let offset = TimeInterval(TimeZone.current.secondsFromGMT(for: range.start))
+        var tick = Date(timeIntervalSinceReferenceDate: ((range.start.timeIntervalSinceReferenceDate + offset) / step).rounded(.up) * step - offset)
+        var ticks: [Date] = []
+        while tick < range.end {
+            let fraction = tick.timeIntervalSince(range.start) / range.duration
+            if fraction > 0.05, fraction < 0.93 { ticks.append(tick) }
+            tick = tick.addingTimeInterval(step)
+        }
+        return ticks
+    }
 
     private func x(_ date: Date, in range: DateInterval, width: CGFloat) -> CGFloat {
         width * CGFloat(date.timeIntervalSince(range.start) / range.duration)
@@ -267,7 +334,7 @@ private struct DayTimeline: View {
                         .frame(width: width, height: trackHeight)
                         .offset(y: trackY)
                     // Finished blocks, 2 px of surface between them.
-                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                    ForEach(Array(visibleBlocks.enumerated()), id: \.offset) { _, block in
                         let x0 = x(max(block.start, range.start), in: range, width: width)
                         let x1 = x(block.end, in: range, width: width)
                         RoundedRectangle(cornerRadius: 3)
@@ -276,7 +343,7 @@ private struct DayTimeline: View {
                             .offset(x: x0 + 1, y: trackY)
                     }
                     // The running block.
-                    if let snapshot = live.0, let start = live.1 {
+                    if liveShown, let snapshot = live.0, let start = liveStart {
                         let x0 = x(start, in: range, width: width)
                         let x1 = x(range.end, in: range, width: width)
                         RoundedRectangle(cornerRadius: 3)
@@ -298,9 +365,16 @@ private struct DayTimeline: View {
                             .frame(width: 2, height: 8)
                             .offset(x: x(date, in: range, width: width) - 1, y: trackY - 12)
                     }
-                    // Time labels.
-                    Text(f.string(from: range.start)).font(.caption2).foregroundStyle(.secondary)
-                        .offset(y: trackY + trackHeight + 10)
+                    // Hour marks, so the strip reads as a day.
+                    ForEach(hourTicks(in: range), id: \.self) { tick in
+                        let tx = x(tick, in: range, width: width)
+                        Rectangle().fill(Color.primary.opacity(0.3))
+                            .frame(width: 1, height: 4)
+                            .offset(x: tx, y: trackY + trackHeight)
+                        Text(Self.hourFormatter.string(from: tick))
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .offset(x: tx - 14, y: trackY + trackHeight + 10)
+                    }
                     Text("now").font(.caption2).foregroundStyle(.secondary)
                         .frame(width: width, alignment: .trailing)
                         .offset(y: trackY + trackHeight + 10)
@@ -317,7 +391,7 @@ private struct DayTimeline: View {
                     DispatchQueue.main.async { hoverText = text }
                 }
             } else {
-                Text("The timeline fills in as you work: focus in grey, rests in green, walking in blue, skipped breaks as red ticks.")
+                Text("The timeline fills in as you work.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -329,11 +403,11 @@ private struct DayTimeline: View {
         if let walk = allWalks.first(where: { $0.start <= date && date <= $0.end }) {
             return "Walking \(formatter.string(from: walk.start)) to \(formatter.string(from: walk.end)), \(TimeFormat.minutes(walk.end.timeIntervalSince(walk.start)))"
         }
-        if let block = blocks.first(where: { $0.start <= date && date <= $0.end }) {
+        if let block = visibleBlocks.first(where: { $0.start <= date && date <= $0.end }) {
             let kind = block.kind == .working ? "Focus" : "Rest"
             return "\(kind) \(formatter.string(from: block.start)) to \(formatter.string(from: block.end)), \(TimeFormat.minutes(block.end.timeIntervalSince(block.start)))"
         }
-        if let snapshot = live.0, let start = live.1, date >= start {
+        if liveShown, let snapshot = live.0, let start = liveStart, date >= start {
             let kind = snapshot.state == .working ? "Focus" : "Rest"
             return "\(kind) since \(formatter.string(from: start)), \(TimeFormat.minutes(snapshot.currentSeconds)) so far"
         }
