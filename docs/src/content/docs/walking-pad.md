@@ -32,3 +32,8 @@ cannot connect. Turn the toggle off to release the pad.
 Global shortcuts start or stop the belt and change speed, with no Accessibility permission.
 Defaults: ⌃⌥⌘Space (start or stop), ⌃⌥⌘↑ and ⌃⌥⌘↓ (faster and slower). Change them in Settings ›
 Walking Pad, along with the speed step and the top speed.
+
+:::note[The 3-second countdown]
+After a start command the belt waits about 3 seconds (the pad's own 3-2-1 countdown) before it moves.
+The pad does this on its remote too, and apps cannot skip it: the app's own delay is under 0.1 s.
+:::
